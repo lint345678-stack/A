@@ -68,6 +68,7 @@ public class SrForceHook implements IXposedHookLoadPackage {
     private static final boolean DISABLE_DECODE_TIME_FILTER = true;   // Prevent filtering out high-bitrate gears.
     private static final boolean PREFER_DEFINITION_GEAR_GROUP = true; // Avoid adapt_540/normal_540/normal_480.
     private static final boolean DISABLE_VC2DEC_SIMP_DOWNGRADE = true;// 17 -> 0; set false first in A/B if ByteVC2 soft-decode power rises.
+    private static final boolean DISABLE_DECODE_TIME_BVC2 = true;   // Remove reward_calculator ByteVC2 decode-time penalty (set false in A/B if power rises).
 
     // Advanced overrides: leave -1 / false until exact enum values are confirmed from logs/binary.
     private static final boolean LOCK_DISABLE_DYNAMIC_OFF = false;
@@ -262,7 +263,8 @@ public class SrForceHook implements IXposedHookLoadPackage {
                 || r.contains("keva_player_setting_center")
                 || r.contains("bitrate_manager_sp_rate_setting")
                 || r.contains("key_settings_full_data")
-                || r.contains("settings_big_key_keva")) {
+                || r.contains("settings_big_key_keva")
+                || r.contains("unregistered_config")) {
             cls = REPO_LARGE_TARGET;
         } else {
             cls = REPO_NORMAL;
@@ -336,7 +338,10 @@ public class SrForceHook implements IXposedHookLoadPackage {
                 || lowerKey.contains("device_score")
                 || lowerKey.contains("overall_score")
                 || lowerKey.contains("vod_strategy")
-                || lowerKey.contains("rate_setting");
+                || lowerKey.contains("rate_setting")
+                || lowerKey.contains("vc2_lower_render")
+                || lowerKey.contains("decode_time_bvc2")
+                || lowerKey.contains("266_sr");
     }
 
     /**
@@ -646,6 +651,11 @@ public class SrForceHook implements IXposedHookLoadPackage {
             changed |= dg;
         }
         if (wantDecodeFilter) {
+            if (DISABLE_DECODE_TIME_BVC2 && obj.has("enable_decode_time_bvc2")) {
+                boolean bvcDt = setFlag(obj, "enable_decode_time_bvc2", false);
+                if (ENABLE_LAST10_LOG && bvcDt) VideoLogRecorder.markPatch(VideoLogRecorder.FLAG_DECODE_FILTER);
+                changed |= bvcDt;
+            }
             if (obj.has("decode_time_filter")) {
                 changed |= patchDecodeTimeFilter(obj.optJSONObject("decode_time_filter"));
             }
@@ -747,16 +757,17 @@ public class SrForceHook implements IXposedHookLoadPackage {
         boolean maybeStrat = orig.contains("\"super_resolution_strategy_v2\"")
                 || orig.contains("\"close_sr_for_first_n_videos\"")
                 || orig.contains("\"splash_ad_sr\"");
-        boolean maybeDecodeFilter = DISABLE_DECODE_TIME_FILTER
+        boolean maybeDecodeFilter = (DISABLE_DECODE_TIME_FILTER
                 && (orig.contains("\"decode_time_filter\"")
-                || (orig.contains("\"decode_time_threshold\"") && orig.contains("\"bitrate_range\"")));
+                || (orig.contains("\"decode_time_threshold\"") && orig.contains("\"bitrate_range\""))))
+                || (DISABLE_DECODE_TIME_BVC2 && orig.contains("\"enable_decode_time_bvc2\""));
         boolean maybeDownGrate = orig.contains("\"permit_720_down_grate_540\"");
         boolean maybeGear = (PREFER_DEFINITION_GEAR_GROUP || DEBUG_LOG)
                 && orig.contains("\"default_gear_group\"")
                 && (orig.contains("\"definition_gear_group\"") || orig.contains("\"adaptive_gear_group\""));
         boolean maybeSrSub = orig.contains("\"sr_scale_type\"")
                 || orig.contains("\"sr_alg_type\"");
-        boolean maybeNativeSelect = DEBUG_LOG
+        boolean maybeNativeSelect = DEBUG_LOG && !isLarge
                 && (orig.contains("\"curve_select_param\"") || orig.contains("\"basic_curve\""));
         boolean maybeVc2Simp = DISABLE_VC2DEC_SIMP_DOWNGRADE
                 && orig.contains("\"player_option_vc2dec_simp_downgrade\"");
@@ -956,6 +967,49 @@ public class SrForceHook implements IXposedHookLoadPackage {
                         }
                         logCritOnce("so:" + key, "[STR_OVR] " + repoName + "/" + key + ": " + orig + " -> false");
                         return;
+                    }
+                    if (isMut) {
+                        if (DISABLE_VC2DEC_SIMP_DOWNGRADE && "player_option_vc2dec_simp_downgrade".equals(lowerKey)) {
+                            String t = orig.trim();
+                            if (!t.isEmpty() && !"0".equals(t) && !"--KEVA_EMPTY_OBJECT--".equals(t)) {
+                                try {
+                                    double dv = Double.parseDouble(t);
+                                    if (dv != 0.0 && !Double.isNaN(dv) && !Double.isInfinite(dv)) {
+                                        param.setResult("0");
+                                        if (ENABLE_LAST10_LOG) VideoLogRecorder.markPatch(VideoLogRecorder.FLAG_VC2DEC);
+                                        logCritOnce("so:" + key, "[STR_OVR] " + repoName + "/" + key + ": " + orig + " -> 0");
+                                        return;
+                                    }
+                                } catch (Throwable ignored) {
+                                }
+                            }
+                        } else if (OVERRIDE_SR_SCALE_TYPE >= 0
+                                && ("bmf_sr_scale_type".equals(lowerKey) || "sr_scale_type".equals(lowerKey))) {
+                            String targetStr = String.valueOf(OVERRIDE_SR_SCALE_TYPE);
+                            if (!targetStr.equals(orig.trim())) {
+                                param.setResult(targetStr);
+                                if (ENABLE_LAST10_LOG) VideoLogRecorder.markPatch(VideoLogRecorder.FLAG_SR_SUB);
+                                logCritOnce("so:" + key, "[STR_OVR] " + repoName + "/" + key + ": " + orig + " -> " + targetStr);
+                                return;
+                            }
+                        } else if (OVERRIDE_SR_ALG_TYPE >= 0 && "sr_alg_type".equals(lowerKey)) {
+                            String targetStr = String.valueOf(OVERRIDE_SR_ALG_TYPE);
+                            if (!targetStr.equals(orig.trim())) {
+                                param.setResult(targetStr);
+                                if (ENABLE_LAST10_LOG) VideoLogRecorder.markPatch(VideoLogRecorder.FLAG_SR_SUB);
+                                logCritOnce("so:" + key, "[STR_OVR] " + repoName + "/" + key + ": " + orig + " -> " + targetStr);
+                                return;
+                            }
+                        } else if (OVERRIDE_MULTI_SHARP_LEVEL >= 0
+                                && "playerkit_default_multi_sharp_level".equals(lowerKey)) {
+                            String targetStr = String.valueOf(OVERRIDE_MULTI_SHARP_LEVEL);
+                            if (!targetStr.equals(orig.trim())) {
+                                param.setResult(targetStr);
+                                if (ENABLE_LAST10_LOG) VideoLogRecorder.markPatch(VideoLogRecorder.FLAG_SR_SUB);
+                                logCritOnce("so:" + key, "[STR_OVR] " + repoName + "/" + key + ": " + orig + " -> " + targetStr);
+                                return;
+                            }
+                        }
                     }
                     String patched = patchJsonIfNeeded(repoName, key, orig);
                     if (patched != orig && !patched.equals(orig)) {
