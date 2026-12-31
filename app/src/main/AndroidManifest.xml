@@ -10,7 +10,7 @@
             android:value="true" />
         <meta-data
             android:name="xposeddescription"
-            android:value="Douyin v4.2: unit-safe eco 30fps SR (1080p-&gt;1620x2880), nested gear fix, vc2dec de-downgrade &amp; low-overhead cache + last-10 video rolling log" />
+            android:value="Douyin v4.4: 1080p-capped eco 30fps SR, isolated sharpe, single-hook Keva &amp; last-10 log" />
         <meta-data
             android:name="xposedminversion"
             android:value="82" />
