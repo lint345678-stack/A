@@ -7,6 +7,7 @@ import java.util.Collections;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.WeakHashMap;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -52,12 +53,12 @@ public class SrForceHook implements IXposedHookLoadPackage {
     private static final String TAG = "SRHookV4";
 
     // Switch to false and rebuild once verification is complete (lowest daily-use overhead).
-    private static final boolean DEBUG_LOG = true;
+    private static final boolean DEBUG_LOG = false;
     // Rolling last-10 video session recorder (XposedBridge.log + dysrforce_last10.txt)
     private static final boolean ENABLE_LAST10_LOG = true;
 
     // Clarity (#1) vs ~2W eco power (#2) switches
-    private static final boolean ENABLE_1080P_SR = true;              // 1080p x 1.5 = 1620x2880 (2.25x pixels of 720p SR). Set false to clamp power tighter.
+    private static final boolean ENABLE_1080P_SR = false; // Cap at 1080p.
     private static final int MAX_BITRATE_BPS = 20000000;              // 20 Mbps SR ceiling (does not force downloading 20 Mbps).
     private static final int MAX_FPS = 30;                            // Strict 30fps cap for SR (60fps skips SR).
     private static final int MAX_TEMP_C = 38;                         // Tightened eco thermal gate (31-38 C stays enabled).
@@ -69,6 +70,7 @@ public class SrForceHook implements IXposedHookLoadPackage {
     private static final boolean PREFER_DEFINITION_GEAR_GROUP = true; // Avoid adapt_540/normal_540/normal_480.
     private static final boolean DISABLE_VC2DEC_SIMP_DOWNGRADE = true;// 17 -> 0; set false first in A/B if ByteVC2 soft-decode power rises.
     private static final boolean DISABLE_DECODE_TIME_BVC2 = true;   // Remove reward_calculator ByteVC2 decode-time penalty (set false in A/B if power rises).
+    private static final boolean PATCH_SHARPE_STRATEGY = false;
 
     // Advanced overrides: leave -1 / false until exact enum values are confirmed from logs/binary.
     private static final boolean LOCK_DISABLE_DYNAMIC_OFF = false;
@@ -82,7 +84,7 @@ public class SrForceHook implements IXposedHookLoadPackage {
     private static final int LOG_MAX_CHUNKS = 12;
     private static final int MAX_RECURSION_DEPTH = 8;
     private static final int MAX_CACHE_ENTRIES = 32;
-    private static final int MAX_LARGE_CACHE_ENTRIES = 8;
+    private static final int MAX_LARGE_CACHE_ENTRIES = 2;
     private static final int LARGE_JSON_THRESHOLD = 256 * 1024;
     private static final int MAX_REPO_CLASS_CACHE = 256;
 
@@ -154,6 +156,19 @@ public class SrForceHook implements IXposedHookLoadPackage {
         while (start <= end && s.charAt(start) <= ' ') start++;
         while (end >= start && s.charAt(end) <= ' ') end--;
         return end - start >= 15 && s.charAt(start) == '{' && s.charAt(end) == '}';
+    }
+
+    private static final int MAX_ERR_LOG_ENTRIES = 20;
+    private static final Set<String> LOGGED_ERR =
+            Collections.newSetFromMap(new ConcurrentHashMap<String, Boolean>());
+    private static final Set<Class<?>> HOOKED_KEVA_CLASSES =
+            Collections.newSetFromMap(new WeakHashMap<Class<?>, Boolean>());
+
+    private static void logErrOnce(String id, String msg) {
+        if (LOGGED_ERR.size() >= MAX_ERR_LOG_ENTRIES) return;
+        if (LOGGED_ERR.add(id)) {
+            XposedBridge.log(TAG + " " + msg);
+        }
     }
 
     private static void logCritOnce(String id, String msg) {
@@ -256,6 +271,12 @@ public class SrForceHook implements IXposedHookLoadPackage {
                 || r.contains("vesdk")
                 || r.contains("ve_record")
                 || r.contains("record")
+                || r.contains("groupon")
+                || r.contains("effect_config")
+                || r.contains("studio_")
+                || r.contains("camera")
+                || r.contains("commerce")
+                || r.contains("lynx")
                 || r.contains("ad_sdk")
                 || r.contains("music")) {
             cls = REPO_EXCLUDED;
@@ -284,6 +305,27 @@ public class SrForceHook implements IXposedHookLoadPackage {
                 || lk.contains("splash_ad")
                 || lk.contains("feed_ad")
                 || lk.contains("commerce_ad");
+    }
+
+    private static boolean isSharpeKey(String lk) {
+        return lk.contains("sharpe_strategy")
+                || lk.contains("sharpen_strategy")
+                || lk.contains("sharpen_config");
+    }
+
+    private static boolean isNoiseLargeKey(String lk) {
+        return lk.startsWith("effect_config_")
+                || lk.startsWith("tools_record_")
+                || lk.startsWith("studio_ai_")
+                || lk.startsWith("groupon_tab_")
+                || lk.startsWith("poi_detail_")
+                || lk.startsWith("ugc_foot_")
+                || lk.startsWith("ugc_karaoke_")
+                || lk.startsWith("im_media_")
+                || lk.startsWith("eccs_imsdk_")
+                || lk.startsWith("social_activity_")
+                || lk.startsWith("edit_cover_")
+                || lk.startsWith("mgl_opt_");
     }
 
     private static boolean isExcludedKey(String lowerKey) {
@@ -532,6 +574,8 @@ public class SrForceHook implements IXposedHookLoadPackage {
                 boolean b1080Changed = setFlag(b1080, "enable_sr", ENABLE_1080P_SR);
                 if (ENABLE_LAST10_LOG && b1080Changed && ENABLE_1080P_SR) {
                     VideoLogRecorder.markPatch(VideoLogRecorder.FLAG_1080P_SR);
+                } else if (ENABLE_LAST10_LOG && b1080Changed) {
+                    VideoLogRecorder.markPatch(VideoLogRecorder.FLAG_1080P_CAP);
                 }
                 changed |= b1080Changed;
                 if (ENABLE_1080P_SR) {
@@ -703,6 +747,8 @@ public class SrForceHook implements IXposedHookLoadPackage {
             String k = it.next();
             String lk = toLowerFast(k);
             if (isExcludedKey(lk) || isAdKey(lk)) continue;
+            if (!PATCH_SHARPE_STRATEGY && isSharpeKey(lk)) continue;
+            if (isNoiseLargeKey(lk)) continue;
             Object child = obj.opt(k);
             if (child instanceof JSONObject) {
                 changed |= patchNestedTargets(repoName, key + "." + k, (JSONObject) child, depth + 1,
@@ -732,6 +778,10 @@ public class SrForceHook implements IXposedHookLoadPackage {
     private static String patchJsonIfNeeded(String repoName, String key, String orig) {
         // Zero-alloc early exit for empty, short, or non-JSON strings before cacheKey/lock.
         if (orig == null || orig.length() < 16 || orig.indexOf('{') < 0 || !looksLikeJsonObject(orig)) {
+            return orig;
+        }
+        if (!PATCH_SHARPE_STRATEGY && key != null
+                && isSharpeKey(toLowerFast(key))) {
             return orig;
         }
 
@@ -805,7 +855,7 @@ public class SrForceHook implements IXposedHookLoadPackage {
             putCachedPair(cacheKey, orig, out, isLarge);
             return out;
         } catch (Throwable t) {
-            logCritOnce("err:" + key, "[JSON_ERR] " + key + ": " + t.getMessage());
+            logErrOnce("err:" + key, "[JSON_ERR] " + key + ": " + t.getMessage());
             return orig;
         }
     }
@@ -827,11 +877,16 @@ public class SrForceHook implements IXposedHookLoadPackage {
             XposedBridge.log(TAG + " [WARN] KevaImpl not found (obfuscated?)");
             return;
         }
+        synchronized (HOOKED_KEVA_CLASSES) {
+            if (!HOOKED_KEVA_CLASSES.add(kevaImpl)) {
+                return;
+            }
+        }
 
         XC_MethodHook hook = new XC_MethodHook() {
             @Override
             protected void afterHookedMethod(MethodHookParam param) {
-                if (param == null || param.args == null || param.args.length < 1
+                if (param == null || param.hasThrowable() || param.args == null || param.args.length < 1
                         || !(param.args[0] instanceof String)) {
                     return;
                 }
@@ -1035,7 +1090,12 @@ public class SrForceHook implements IXposedHookLoadPackage {
         if (count == 0) {
             XposedBridge.log(TAG + " [WARN] hooked 0 KevaImpl methods! Methods may be obfuscated.");
         } else {
-            XposedBridge.log(TAG + ": hooked " + count + " KevaImpl methods");
+            XposedBridge.log(TAG + " v4.4: hooked " + count
+                    + " KevaImpl methods (1080pSR=" + ENABLE_1080P_SR
+                    + ", sharpe=" + PATCH_SHARPE_STRATEGY
+                    + ", maxFps=" + MAX_FPS
+                    + ", maxTemp=" + MAX_TEMP_C + "C"
+                    + ", minBat=" + MIN_BATTERY_PCT + "%)");
         }
     }
 }

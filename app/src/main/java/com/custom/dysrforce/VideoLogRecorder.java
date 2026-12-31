@@ -47,6 +47,7 @@ final class VideoLogRecorder {
     static final int FLAG_BAT           = 1 << 7;
     static final int FLAG_BITRATE       = 1 << 8;
     static final int FLAG_SR_SUB        = 1 << 9;
+    static final int FLAG_1080P_CAP     = 1 << 10;
 
     private static final AtomicInteger PATCH_MASK = new AtomicInteger(0);
     private static final AtomicLong OVERRIDE_HITS = new AtomicLong(0L);
@@ -234,7 +235,7 @@ final class VideoLogRecorder {
 
     private static String buildReportLocked() {
         StringBuilder sb = new StringBuilder(1024);
-        sb.append("=== DySrForce v4.2 最近 ").append(MAX_VIDEOS).append(" 条视频记录 ===\n");
+        sb.append("=== DySrForce v4.4 最近 ").append(MAX_VIDEOS).append(" 条视频记录 ===\n");
         sb.append("生效补丁: ").append(formatMask(PATCH_MASK.get()))
                 .append(" | 累计改写/缓存命中: ").append(OVERRIDE_HITS.get()).append(" 次\n");
         sb.append("门槛规则: maxFps=").append(sMaxFps)
@@ -266,6 +267,7 @@ final class VideoLogRecorder {
         appendFlag(sb, mask, FLAG_BAT, "bat");
         appendFlag(sb, mask, FLAG_BITRATE, "bitrate");
         appendFlag(sb, mask, FLAG_SR_SUB, "srSub");
+        appendFlag(sb, mask, FLAG_1080P_CAP, "cap1080");
         return sb.toString();
     }
 
@@ -278,12 +280,12 @@ final class VideoLogRecorder {
 
     private static void refreshBatteryIfNeeded(long now) {
         if (now - sLastBatReadMs < BAT_CACHE_MS) return;
-        sLastBatReadMs = now;
         Application app = AndroidAppHelper.currentApplication();
         if (app == null) return;
         try {
             Intent bat = app.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
             if (bat != null) {
+                sLastBatReadMs = now;
                 int level = bat.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
                 int scale = bat.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
                 sCachedBatPct = (level >= 0 && scale > 0) ? (level * 100 / scale) : -1;
@@ -291,6 +293,7 @@ final class VideoLogRecorder {
                 sCachedTempC = tempDeci > 0 ? (tempDeci / 10.0f) : -1f;
             }
         } catch (Throwable ignored) {
+            sLastBatReadMs = now;
         }
     }
 
@@ -298,13 +301,13 @@ final class VideoLogRecorder {
         final Application app = AndroidAppHelper.currentApplication();
         if (app == null) return;
         try {
-            File ext = app.getExternalFilesDir(null);
-            final File dir = ext != null ? ext : app.getFilesDir();
-            if (dir == null) return;
             IO_EXEC.execute(new Runnable() {
                 @Override
                 public void run() {
                     try {
+                        File ext = app.getExternalFilesDir(null);
+                        final File dir = ext != null ? ext : app.getFilesDir();
+                        if (dir == null) return;
                         if (!dir.exists()) {
                             //noinspection ResultOfMethodCallIgnored
                             dir.mkdirs();
